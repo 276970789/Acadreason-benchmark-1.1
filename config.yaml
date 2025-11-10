@@ -3,17 +3,48 @@
 models:
   gpt5mini:
     model: "gpt-5-mini"
-    api_key: "${OPENAI_API_KEY}"
-    base_url: "${OPENAI_API_BASE}"
+    api_key: "${uni_key}"
+    base_url: "${uni_url}"
+  
+  deepseek31:
+    model: "deepseek-v3.1"
+    api_key: "${uni_key}"
+    base_url: "${uni_url}"
 
 
 
 experiments:
+  infer_test:
+    type: "infer"
+    models: ["gpt5mini"]
+    # models: ["gpt5mini", "gptoss"]
+    prompt: "infer"
+    input_data: "data/acadreason_benchmark.jsonl"
+    input_field: "query"
+    description: "Nconnect test"
+    resume_key: "task_id"
+
+    
+  judge_test:
+    type: "judge"
+    models: ["gpt5mini"]
+    prompt: "judge"
+    official_data: "data/acadreason_benchmark.jsonl"
+    official_fields:
+      query: "query"
+      golden: "golden_truth"
+      checklist: "checklist"
+    input_data: "infer_test"
+    input_field: "infer_response"
+    resume_key: "task_id"
+    description: "Judge results of judge_test"
+
+
   infer_50_hints0:
     type: "infer"
     models: ["gpt5mini"]
     # models: ["gpt5mini", "gptoss"]
-    prompt_file: "prompts/infer.txt"
+    prompt: "prompts/infer.txt"
     input_data: "data/acadreason_benchmark.jsonl"
     description: "No hints; non-math tasks"
 
@@ -32,7 +63,7 @@ experiments:
 
 
 defaults:
-  max_workers: 50
+  max_workers: 10
   request_delay: 1.0
   max_retries: 2
   timeout: 30000

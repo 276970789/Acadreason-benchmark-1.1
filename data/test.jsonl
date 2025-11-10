@@ -1,0 +1,2 @@
+{"task_id": 1, "domain": "math", "query": "1+1等于多少？", "golden_truth": "1+1等于2", "checklist": "1.答案是否包含数字2？", "num_checklist": 1, "hints_background": "这是基础加法", "hints_definition": "加法：两个数相加", "hints_methodology": "直接计算"}
+{"task_id": 2, "domain": "history", "query": "中国首都是哪里？", "golden_truth": "中国首都是北京", "checklist": "1.答案是否提到北京？", "num_checklist": 1, "hints_background": "中国地理常识", "hints_definition": "首都：国家的政治中心", "hints_methodology": "查询地理知识"}

@@ -1,160 +1,114 @@
-#!/usr/bin/env python
-# coding=utf-8
-# Copyright 2025 The OPPO Inc. PersonalAI team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-import time
+from client import get_response
+from json_utils import load_jsonl, save_jsonl
+from prompts import infer, judge, infer_1, infer_2, infer_3, infer_4
 import json
-import concurrent.futures
-from pathlib import Path
-from typing import Dict, List
-
-from utils.env_utils import load_env_file
-from utils.config_utils import load_config
-from utils.data_utils import load_data, normalize_query_for_resume
-from utils.prompt_utils import build_prompt_infer, build_prompt_safe
-from utils.llm_clients import ClientsRegistry, is_valid_response
+import os
+import yaml
 from tqdm import tqdm
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+PROMPT_FUNCTIONS = {
+    "infer": infer,
+    "infer_1": infer_1,
+    "infer_2": infer_2,
+    "infer_3": infer_3,
+    "infer_4": infer_4,
+    "judge": judge,
+}
 
 
-def run_infer_experiment(config_path: str, experiment_name: str, data_path_override: str = None, limit: int = None, resume: bool = True, models_override: List[str] = None) -> List[Dict]:
-    load_env_file()
-    config = load_config(config_path)
-    exp_config = config['experiments'][experiment_name]
-    models = models_override if models_override else exp_config['models']
-    prompt_file = exp_config['prompt_file']
+def _infer_one(model_name: str, prompt_name: str, input_field: str, item: dict) -> dict:
+    try:
+        prompt_func = PROMPT_FUNCTIONS[prompt_name]
+        user_input = item.get(input_field, "")
+        prompt = prompt_func(user_input)
+        response = get_response(prompt, model_name)
 
-    data_path = data_path_override or exp_config.get('input_data')
-    if not data_path:
-        raise ValueError(f"Experiment '{experiment_name}' has no input_data configured, and no --data parameter specified")
+        result = dict(item)
+        result["infer_response"] = response
+        result["infer_model"] = model_name
+        return result
+    except Exception as e:
+        result = dict(item)
+        result["infer_response"] = None
+        result["infer_model"] = model_name
+        result["infer_error"] = str(e)
+        return result
 
-    with open(prompt_file, 'r', encoding='utf-8') as f:
-        prompt_template = f.read().strip()
 
-    data = load_data(data_path)
-    if limit:
-        data = data[:limit]
+def process_infer(experiment_name: str, resume: bool = True) -> None:
+    # 1. 加载配置和数据
+    with open("config.yaml", "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
 
-    clients = ClientsRegistry(config)
+    exp = config["experiments"][experiment_name]
+    defaults = config["defaults"]
 
-    all_stats = []
-    for model_name in models:
-        model_config = clients.clients.get(model_name)
-        if not model_config:
-            continue
+    prompt_name = exp["prompt"]
+    resume_key = exp.get("resume_key", "task_id")
+    input_field = exp["input_field"]
 
-        output_config = config['defaults']['output_config']
-        base_infer_dir = Path(output_config['infer_dir'])
-        experiment_dir = base_infer_dir / experiment_name
-        experiment_dir.mkdir(parents=True, exist_ok=True)
-        output_path = experiment_dir / f"{model_name}.jsonl"
-        error_log_dir = experiment_dir / "error_logs"
-        error_log_dir.mkdir(parents=True, exist_ok=True)
-        error_log_path = error_log_dir / f"{model_name}_errors.jsonl"
+    data = load_jsonl(exp["input_data"])
 
-        processed = set()
-        if resume and output_path.exists():
-            with open(output_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    if line.strip():
-                        try:
-                            r = json.loads(line.strip())
-                            q = (r.get('query') or r.get('question') or r.get('input', {}).get('query') or r.get('original_query') or "")
-                            nq = normalize_query_for_resume(q)
-                            if nq and r.get('infer_success'):
-                                processed.add(nq)
-                        except Exception:
-                            pass
+    # 并发进程数：从配置读取，但不超过 CPU 核心数
+    cpu_cnt = os.cpu_count() or 1
+    cfg_workers = defaults.get("max_workers", cpu_cnt)
+    max_workers = max(1, min(int(cfg_workers), int(cpu_cnt)))
+    print(f"max_workers: {max_workers}")
 
-        remaining = [(i, item) for i, item in enumerate(data) if normalize_query_for_resume(item.get('query') or item.get('question') or item.get('input', {}).get('query') or "") not in processed]
+    # 2. 对每个模型运行推理
+    for model_name in exp["models"]:
+        # 2.1 输出路径
+        out_dir = defaults["output_config"]["infer_dir"]
+        filename_fmt = defaults["output_config"]["filename_format"]
+        out_path = os.path.join(
+            out_dir,
+            experiment_name,
+            filename_fmt.format(experiment_name=experiment_name,
+                                model_name=model_name))
 
-        successful = 0
-        failed = 0
-        start = time.time()
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
-        def worker(item_data):
-            _, item = item_data
-            # Use safe rendering, missing fields automatically fallback to empty string
-            prompt = build_prompt_safe(prompt_template, item)
-            resp = clients.call_llm(model_name, prompt)
-            return item, prompt, resp
+        # 2.2 Resume：读已完成，过滤数据
+        existing_results = []
+        if resume and os.path.exists(out_path):
+            existing_results = load_jsonl(out_path)
+            completed_ids = {item.get(resume_key) for item in existing_results}
+            data_to_process = [
+                item for item in data
+                if item.get(resume_key) not in completed_ids
+            ]
+            print(
+                f"Resume: {len(completed_ids)} completed, {len(data_to_process)} to process"
+            )
+        else:
+            data_to_process = data
+            print(f"New run: {len(data_to_process)} tasks to process")
 
-        total_items = len(remaining)
-        if total_items == 0:
-            stats = {
-                'model': model_name,
-                'total': 0,
-                'successful': 0,
-                'failed': 0,
-                'success_rate': 0,
-                'total_time': 0,
-                'avg_time_per_item': 0,
-                'output_file': str(output_path)
-            }
-            all_stats.append(stats)
-            continue
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=config['defaults']['max_workers']) as executor:
-            with tqdm(total=total_items, desc=f"Infer {model_name}") as pbar:
-                for item, prompt, resp in executor.map(worker, remaining):
-                    if is_valid_response(resp):
-                        final = {
-                            **item,
-                            "response": resp,
-                            "task_id": item.get('task_id', ''),
-                            "model": model_name,
-                            "experiment_name": experiment_name,
-                            "infer_prompt": prompt,
-                            "timestamp": time.time(),
-                            "infer_success": True,
-                        }
-                        with open(output_path, 'a', encoding='utf-8') as f:
-                            f.write(json.dumps(final, ensure_ascii=False) + '\n')
-                        successful += 1
-                    else:
-                        err = {
-                            "timestamp": time.time(),
-                            "experiment_name": experiment_name,
-                            "model_name": model_name,
-                            "error_type": "THREAD_POOL_FAILED",
-                            "error_message": "empty or invalid response",
-                            "input_data": item,
-                        }
-                        with open(error_log_path, 'a', encoding='utf-8') as f:
-                            f.write(json.dumps(err, ensure_ascii=False) + '\n')
-                        failed += 1
-                    pbar.update(1)
-                    pbar.set_postfix({'Success': successful, 'Failed': failed})
-
-        total_time = time.time() - start
-        stats = {
-            'model': model_name,
-            'total': len(remaining),
-            'successful': successful,
-            'failed': failed,
-            'success_rate': successful / len(remaining) if remaining else 0,
-            'total_time': total_time,
-            'avg_time_per_item': total_time / len(remaining) if remaining else 0,
-            'output_file': str(output_path)
-        }
-        all_stats.append(stats)
-
-    return all_stats
+        # 2.3 多进程处理
+        completed_count = 0
+        if data_to_process:
+            with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(_infer_one, model_name, prompt_name,
+                                    input_field, item)
+                    for item in data_to_process
+                ]
+        # 2.4 合并并保存
+                with open(out_path, 'a', encoding='utf-8') as f:
+                    for future in tqdm(as_completed(futures),
+                                      total=len(futures),
+                                      desc=f"{model_name}"):
+                        result = future.result()
+                        # 立即追加保存
+                        f.write(json.dumps(result, ensure_ascii=False) + '\n')
+                        f.flush()  # 强制刷新到磁盘
+                        completed_count += 1
+        print(f"Saved: {completed_count} total\n")
 
 
 def main():
-    print("process_infer: Use run_infer_experiment() to run inference experiments.")
+    process_infer("infer_test", resume=True)
 
 
 if __name__ == "__main__":

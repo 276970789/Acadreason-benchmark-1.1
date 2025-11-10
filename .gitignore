@@ -4,7 +4,7 @@
 test/
 # 结果文件
 results/
-
+teach/
 
 # Python缓存
 __pycache__/

@@ -1,4 +1,55 @@
+def infer_1(query: str, hints_background: str) -> str:
+    return f"""
+    Please answer the following question:
 
+    Question: {query}
+    The following hints might assist you.
+    1. background:{hints_background}
+    Please provide an accurate and detailed response.
+    """
+
+def infer_2(query: str, hints_definition: str) -> str:
+    return f"""
+    Please answer the following question:
+    Question: {query}
+    The following hints might assist you.
+    1. some key definition:{hints_definition}
+    Please provide an accurate and detailed response.
+    """
+
+def infer_3(query: str, hints_methodology: str) -> str:
+    return f"""
+    Please answer the following question:
+    Question: {query}
+    The following hints might assist you.
+    1. hints_methodology:{hints_methodology}
+    Please provide an accurate and detailed response.
+    """
+
+
+def infer_4(query: str, hints_background: str, hints_definition: str, hints_methodology: str) -> str:
+    return f"""
+    Please answer the following question:
+    Question: {query}
+    The following hints might assist you.
+    1. background:{hints_background}
+    2. some key definition:{hints_definition}
+    3. hints_methodology:{hints_methodology}
+    Please provide an accurate and detailed response.
+    """
+
+
+def infer(query: str) -> str:
+    return f"""
+    Please answer the following question:
+    Question: {query}
+    Please provide an accurate and detailed response.
+    """
+
+
+def judge(query: str, checklist: str, response: str, golden_truth: str) -> str:
+    return f"""
+    
         **Task:** Judge the following answer to an academic question, based on the provided hints of the question, the checklist on how to judge the answer, and the reasoning path to the answer.
 
         # Judgement Criteria:
@@ -31,3 +82,11 @@
         }}
         ```
         """
+
+
+def main():
+    print(infer("What is the capital of France?"))
+
+    print(infer_1("What is the capital of France?", "The capital of France is Paris."))
+if __name__ == "__main__":
+    main()
